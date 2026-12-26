@@ -69,20 +69,18 @@ class SonderCore:
         weights_path: str | Path | None = None,
         model: Any | None = None,
         engine: StateEngine | None = None,
-        inference_confidence: float = 0.5,
-        state_confidence: float = 0.5,
-        image_size: int = 640,
+        inference_confidence: float = 0.1,
+        image_size: int = 800,
     ):
         self.weights_path = (
             Path(weights_path) if weights_path is not None
-            else PROJECT_ROOT / "models" / "best.pt"
+            else PROJECT_ROOT / "models" / "yolov8n.pt"
         )
         self.inference_confidence = inference_confidence
-        self.state_confidence = state_confidence
         self.image_size = image_size
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.engine = engine or StateEngine()
-        if not 0.0 <= inference_confidence <= 1.0 or not 0.0 <= state_confidence <= 1.0:
+        if not 0.0 <= inference_confidence <= 1.0:
             raise ValueError("Confidence thresholds must be between 0 and 1.")
         if image_size <= 0:
             raise ValueError("image_size must be positive.")
@@ -150,6 +148,8 @@ class SonderCore:
             component: [] for component in COMPONENT_REGIONS
         }
         for detection in detections:
+            if detection.confidence < self.inference_confidence:
+                continue
             if detection.class_id in INSTALL_CLASSES:
                 component, state = INSTALL_CLASSES[detection.class_id]
                 state_detections[component].append((state, detection))
@@ -174,22 +174,11 @@ class SonderCore:
             slots: list[Observation] = []
             for group in slot_groups:
                 chosen_state, chosen_detection = max(group, key=lambda item: item[1].confidence)
-                competing = [d for state, d in group if state != chosen_state]
-                ambiguous = any(
-                    d.confidence >= self.state_confidence
-                    and chosen_detection.confidence - d.confidence < 0.08
-                    for d in competing
-                )
                 confidence = chosen_detection.confidence
-                status = (
-                    ObservationStatus.OBSERVED
-                    if confidence >= self.state_confidence and not ambiguous
-                    else ObservationStatus.UNCERTAIN
-                )
+                status = ObservationStatus.OBSERVED
                 slots.append(Observation(
                     id="",
-                    state=("occupied" if chosen_state == "installed" else "empty")
-                    if status == ObservationStatus.OBSERVED else "unknown",
+                    state="occupied" if chosen_state == "installed" else "empty",
                     status=status,
                     confidence=confidence,
                     attributes={
@@ -199,8 +188,6 @@ class SonderCore:
                         "detector_class_id": chosen_detection.class_id,
                         "detector_class": CLASS_NAMES[chosen_detection.class_id],
                         "candidate_state": chosen_state,
-                        "ambiguous": ambiguous,
-                        "state_min_confidence": self.state_confidence,
                         "image_width": width,
                         "image_height": height,
                     },
@@ -228,8 +215,7 @@ class SonderCore:
             physical = self._dedupe_boxes(physical_detections[component])
             detached_parts = [
                 {"bbox_xyxy": list(item.bbox_xyxy), "confidence": item.confidence}
-                for item in physical if item.confidence >= self.state_confidence
-                and not any(
+                for item in physical if not any(
                     self._iou(item.bbox_xyxy, slot.attributes["bbox_xyxy"]) >= 0.58
                     for slot in slots
                     if slot.status == ObservationStatus.OBSERVED and slot.state == "occupied"
@@ -257,16 +243,7 @@ class SonderCore:
                 component_state = (
                     "installed" if installed_slots else "not_installed" if empty_slots else "unknown"
                 )
-            ambiguous_ram = component == "ram" and any(
-                slot.status != ObservationStatus.OBSERVED for slot in slots
-            )
-            if ambiguous_ram:
-                component_state = "unknown"
-                assembly_state = "unknown"
-            reliable_slots = [slot for slot in slots if slot.status == ObservationStatus.OBSERVED]
-            component_status = (
-                ObservationStatus.OBSERVED if reliable_slots and not ambiguous_ram else ObservationStatus.UNCERTAIN
-            )
+            component_status = ObservationStatus.OBSERVED if slots else ObservationStatus.MISSING
             if component_state == "partially_installed":
                 component_confidence = min(
                     max(slot.confidence for slot in installed_slots),
@@ -282,7 +259,6 @@ class SonderCore:
                 confidence=component_confidence,
                 attributes={
                     "region_group": group_id,
-                    "state_min_confidence": self.state_confidence,
                     "slot_instances": [
                         {"id": slot.id, "state": slot.state, "status": slot.status.value,
                          "confidence": slot.confidence,

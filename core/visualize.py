@@ -29,7 +29,7 @@ ORDER = ("install_cpu", "install_ram", "install_storage", "install_gpu")
 
 
 class SonderVisualizer:
-    """Draw only the active source and target, preserving the full camera frame."""
+    """Highlight the active installation on the full camera frame."""
 
     def __init__(self):
         self.started_at = time.perf_counter()
@@ -54,35 +54,35 @@ class SonderVisualizer:
             return image
         self.scale = max(0.26, min(width / 1280, height / 800))
         self.margin = max(8, int(20 * self.scale))
-        self._performance_badge(image, fps, backend)
         detections = tuple(detections)
+        self._performance_badge(image, fps, backend)
         operation = decision.selected_operation
-        component = next((key for key in LABELS if operation.operation_id == f"install_{key}"), None)
+        next_task = operation.operation_id or next(
+            (task for task in ORDER if decision.task_states.get(task)
+             and decision.task_states[task].status != TaskStatus.COMPLETED), None)
+        component = next((key for key in LABELS if next_task == f"install_{key}"), None)
         target = self._target(detections, snapshot, decision, component)
         component_observation = snapshot.components.get(component) if component else None
-        source_threshold = (
-            component_observation.attributes.get("state_min_confidence", .5)
-            if component_observation else .5
-        )
+        detached = component_observation.attributes.get("detached_parts", []) if component_observation else []
         source = max(
             (item for item in detections if component and item.class_id == PHYSICAL[component]
-             and item.confidence >= source_threshold),
+             and any(tuple(part["bbox_xyxy"]) == item.bbox_xyxy for part in detached)),
             key=lambda item: item.confidence, default=None,
         )
         timestamp = time.perf_counter() if now is None else now
-        board_seen = any(item.class_id == 0 and item.confidence >= source_threshold
-                         for item in detections)
-        if snapshot.snapshot_id != self._last_snapshot:
-            self._board_votes = self._board_votes + 1 if board_seen else 0
-            self._last_snapshot = snapshot.snapshot_id
         complete = bool(decision.task_states) and all(
             state.status == TaskStatus.COMPLETED for state in decision.task_states.values()
         )
-        if not board_seen or self._board_votes < 2 or (not complete and (target is None or component is None)):
-            self._active_key = None
+        if not complete and (target is None or component is None):
+            if timestamp - self._last_guidance_at > .75:
+                self._active_key = None
             self._source_key = None
+            if source:
+                self._bbox(image, source, CYAN)
+                self._source_tag(image, source, component)
             return image
-        key = ("complete", ()) if complete else (operation.operation_id, operation.target_region_ids)
+        self._last_guidance_at = timestamp
+        key = "complete" if complete else operation.operation_id
         if key != self._active_key:
             self._active_key = key
             self._entered_at = timestamp
@@ -129,8 +129,7 @@ class SonderVisualizer:
         self._text(image, text, x + round(12 * s), y + round(20 * s), WHITE, .48, 2)
     def reset(self) -> None:
         """Restart acquisition and entrance animations for a new camera session."""
-        self._last_snapshot = None
-        self._board_votes = 0
+        self._last_guidance_at = float('-inf')
         self._active_key = None
         self._entered_at = 0.0
         self._source_key = None

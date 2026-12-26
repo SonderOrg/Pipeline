@@ -43,7 +43,6 @@ class Condition:
     subject_id: str
     expected: str
     field: str = "state"
-    min_confidence: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -175,9 +174,8 @@ class StateEngine:
         self._previous_statuses = {task_id: TaskStatus.PENDING for task_id in self.graph.tasks}
 
     @staticmethod
-    def _confident(subject: Observation, minimum: float = 0.5) -> bool:
-        threshold = subject.attributes.get("state_min_confidence", minimum)
-        return subject.status == ObservationStatus.OBSERVED and subject.confidence >= threshold
+    def _confident(subject: Observation) -> bool:
+        return subject.status == ObservationStatus.OBSERVED
 
     def _target_regions(self, snapshot: PerceptionSnapshot, task: Task) -> list[Observation]:
         if task.region_group_id:
@@ -197,7 +195,7 @@ class StateEngine:
         subject = self._subject(snapshot, condition)
         if subject is None:
             return False, f"{condition.subject_type} {condition.subject_id!r} was not detected."
-        if not self._confident(subject, condition.min_confidence):
+        if not self._confident(subject):
             return False, f"Observation for {condition.subject_id!r} is uncertain."
         actual = subject.state if condition.field == "state" else subject.attributes.get(condition.field)
         if actual != condition.expected:
@@ -256,10 +254,7 @@ class StateEngine:
             if task.install_all_detected and task.target_component_ids:
                 component = snapshot.components.get(task.target_component_ids[0])
                 detached_count = component.attributes.get("detached_count", 0) if component else 0
-                installed_count = component.attributes.get("installed_count", 0) if component else 0
-                if detached_count == 0 and installed_count == 0:
-                    target_reasons.append("No detached RAM module is currently detected.")
-                elif detached_count > 0 and not target_regions:
+                if detached_count > 0 and not target_regions:
                     target_reasons.append("RAM modules remain outside, but no empty RAM slot is available.")
             preconditions = [self._check(snapshot, condition) for condition in task.preconditions]
             target_reasons.extend(message for ok, message in preconditions if not ok and message)

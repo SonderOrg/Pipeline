@@ -45,10 +45,10 @@ In the laptop preview, **T** rotates the image, **M** mirrors it, **R** resets t
 ## Layout
 
 ```text
-core/         main pipeline, task engine, camera loop, renderer
-models/       best.pt
+core/         main pipeline, task engine, renderer, phone stream
+models/       yolov8n.pt
 assets/       input image and animated SVG
-live.py       camera entry point
+live.py       camera capture, processing loop and desktop preview
 ```
 
 The starter task order is **CPU → RAM → Storage → GPU**. RAM repeats while detected external modules remain. External components use classes 1–4; installed/uninstalled board regions use classes 5–12. Guidance appears after the board and current action are confirmed.
